@@ -292,7 +292,7 @@ function confirmBox(title,msg,ok,danger){return new Promise(function(res){openSh
 function promptBox(title,val,ph){return new Promise(function(res){openSheet('<h2>'+esc(title)+'</h2><input class="inp" id="mIn" style="margin-top:10px" value="'+esc(val||'')+'" placeholder="'+esc(ph||'')+'"><div class="savebar" style="position:static;background:none"><button class="btn light" id="mNo">Cancel</button><button class="btn" id="mYes">Save</button></div>',function(s){var i=s.querySelector('#mIn');setTimeout(function(){i.focus();i.select();},60);s.querySelector('#mNo').onclick=function(){closeSheet();res(null);};s.querySelector('#mYes').onclick=function(){var v=i.value.trim();closeSheet();res(v||null);};i.onkeydown=function(e){if(e.key==='Enter')s.querySelector('#mYes').click();};});});}
 
 /* ================= Navigation ================= */
-document.querySelectorAll('#nav [data-v]').forEach(function(b){b.onclick=function(){var v=b.getAttribute('data-v');if(v==='add'){S.editingId=null;S.form=blankForm();}show(v);if(v!=='add'&&Date.now()-lastSync>30000)sync();};});
+document.querySelectorAll('#nav [data-v]').forEach(function(b){b.onclick=function(){var v=b.getAttribute('data-v');if(v==='add'){S.editingId=null;S.form=blankForm();}show(v);if(v!=='add'&&Date.now()-lastSync>10000)sync();};});
 function show(v){
   if(v==='add'&&S.view!=='add')S.prevView=S.view;
   S.view=v;
@@ -323,7 +323,7 @@ function load(){
   if(!lsGet('hx_key')){document.getElementById('loading').innerHTML='<div style="font-size:40px">🔑</div><div style="text-align:center;padding:0 30px;line-height:1.5"><b style="color:var(--text)">Open the app from your family link</b><br>This app needs the private link that ends with a key. Ask Darshan to send it, then open it once on this phone.</div>';return;}
   var cached=lsGet('hx_cache');
   if(cached){try{boot(JSON.parse(cached));show(S.view);}catch(e){}}
-  call('getBootstrap').then(function(d){lastSync=Date.now();var y=window.scrollY;boot(d);persist();if(!cached||S.view!=='add'){show(S.view);window.scrollTo(0,y);}if(!lsGet('hx_user'))pickUser();})
+  call('getBootstrap').then(function(d){lastSync=Date.now();sortTx(d.transactions);var changed=!S.data||sig(d)!==sig(S.data);boot(d);persist();if(!cached)show(S.view);else if(changed){if(busy())pendingRender=true;else quietRender();}if(!lsGet('hx_user'))pickUser();})
   .catch(function(e){if(cached){toast(e.message,true);return;}document.getElementById('loading').innerHTML='<div style="font-size:36px">⚠️</div><div style="text-align:center;padding:0 24px">'+esc(e.message)+'</div><button class="btn sm" onclick="location.reload()">Try again</button>';});
 }
 function pickUser(){
@@ -334,12 +334,28 @@ function pickUser(){
 }
 function applyData(d){sortTx(d.transactions);d.me={email:'',name:lsGet('hx_user')||''};S.data=d;persist();}
 var lastSync=Date.now();
+function sig(d){return JSON.stringify([d.transactions,d.categories,d.subcategories,d.paymentModes,d.people]);}
+function quietRender(){var y=window.scrollY;S.quiet=true;var prev=(typeof Chart!=='undefined')?Chart.defaults.animation:null;if(prev!==null)Chart.defaults.animation=false;try{render();}finally{S.quiet=false;if(prev!==null)Chart.defaults.animation=prev;}window.scrollTo(0,y);}
+var pendingRender=false,syncing=false;
+function busy(){return S.view==='add'||document.getElementById('sheetBg').classList.contains('show');}
 function sync(){
-  if(!S.data||S.view==='add'||document.getElementById('sheetBg').classList.contains('show'))return;
-  call('getBootstrap').then(function(d){lastSync=Date.now();var y=window.scrollY;applyData(d);if(S.view!=='add'){render();window.scrollTo(0,y);}}).catch(function(){});
+  if(!S.data||syncing)return;syncing=true;
+  call('getBootstrap').then(function(d){
+    syncing=false;lastSync=Date.now();
+    sortTx(d.transactions);
+    if(sig(d)===sig(S.data))return;
+    var known={};S.data.transactions.forEach(function(t){known[t.id]=1;});
+    var me=lsGet('hx_user')||'';
+    var fresh=d.transactions.filter(function(t){return!known[t.id]&&t.paidBy!==me;});
+    applyData(d);
+    if(fresh.length===1)toast('New: '+inr(fresh[0].amount)+', '+(fresh[0].subcategory||fresh[0].category)+(fresh[0].paidBy?' by '+fresh[0].paidBy:''));
+    else if(fresh.length>1)toast(fresh.length+' new entries added');
+    if(busy())pendingRender=true;else quietRender();
+  }).catch(function(){syncing=false;});
 }
-document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'&&Date.now()-lastSync>15000)sync();});
-setInterval(function(){if(document.visibilityState==='visible')sync();},120000);
+setInterval(function(){if(pendingRender&&!busy()){pendingRender=false;quietRender();}},1000);
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'&&Date.now()-lastSync>5000)sync();});
+setInterval(function(){if(document.visibilityState==='visible')sync();},20000);
 
 /* ================= HOME ================= */
 function cumulative(arr,m,upto){var v=[],run=0,days=dim(m),byDay={};arr.forEach(function(t){var d=+t.date.slice(8,10);byDay[d]=(byDay[d]||0)+t.amount;});for(var i=1;i<=days;i++){run+=byDay[i]||0;v.push(i<=upto?run:null);}return v;}
@@ -386,7 +402,7 @@ function renderHome(){
     {data:a,borderColor:'#fff',borderWidth:2.5,tension:.38,fill:true,pointRadius:a.map(function(v,i){return i===days-1?4.5:0;}),pointBackgroundColor:'#fff',pointBorderColor:'#8f76ff',pointBorderWidth:3,
      backgroundColor:function(c){var ar=c.chart.chartArea;if(!ar)return'transparent';var g=c.chart.ctx.createLinearGradient(0,ar.top,0,ar.bottom);g.addColorStop(0,'rgba(170,150,255,.45)');g.addColorStop(1,'rgba(170,150,255,0)');return g;}},
     {data:b,borderColor:'rgba(255,255,255,.4)',borderWidth:1.6,borderDash:[5,4],tension:.38,pointRadius:0,fill:false}]},
-    options:{maintainAspectRatio:false,animation:{duration:700},interaction:{mode:'index',intersect:false},
+    options:{maintainAspectRatio:false,animation:S.quiet?false:{duration:700},interaction:{mode:'index',intersect:false},
       plugins:{legend:{display:false},tooltip:{backgroundColor:'#fff',titleColor:'#1c1a2e',bodyColor:'#1c1a2e',padding:10,cornerRadius:10,displayColors:false,
         callbacks:{title:function(c){return'Day '+c[0].label;},label:function(c){return c.parsed.y==null?null:(c.datasetIndex?mShort(pm):mShort(m))+': '+inr(c.parsed.y);}}}},
       scales:{x:{grid:{display:false},border:{display:false},ticks:{color:'rgba(255,255,255,.45)',maxRotation:0,autoSkip:false,callback:function(v,i){var d=i+1;return(d===1||d%7===0)?d:'';}}},
